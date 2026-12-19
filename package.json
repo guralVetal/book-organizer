@@ -1,0 +1,32 @@
+{
+  "name": "textbook-organizer",
+  "version": "1.0.0",
+  "description": "Identify, verify, deduplicate and organize EPUB/FB2/PDF/TXT books with local AI (LM Studio)",
+  "main": "src/cli.ts",
+  "scripts": {
+    "typecheck": "tsc",
+    "ebook:scan": "tsx src/cli.ts scan",
+    "ebook:analyze": "tsx src/cli.ts analyze",
+    "ebook:organize": "tsx src/cli.ts organize",
+    "ebook:undo": "tsx src/cli.ts undo",
+    "test": "tsx --test \"test/**/*.test.ts\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1",
+    "pdfjs-dist": "^6.5.438",
+    "undici": "^8.14.1",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/yauzl": "^3.4.0",
+    "@types/yazl": "^3.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "yazl": "^3.3.1"
+  }
+}
