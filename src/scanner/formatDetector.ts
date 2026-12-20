@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { utf16WithoutBom } from "../extractors/encoding.ts";
-import { openZip } from "../extractors/zip.ts";
+import { httpPrefixedZipOffset, openZip } from "../extractors/zip.ts";
 import type { EbookFormat, FormatDetection } from "../types.ts";
 import { errorMessage } from "../utils/text.ts";
 import { readHead } from "../utils/fsutil.ts";
@@ -133,6 +133,18 @@ export async function detectFormat(filePath: string): Promise<FormatDetection> {
       return result(zip.format, zip.reason, true);
     } catch (error) {
       return result(null, `Пошкоджений ZIP-архів: ${errorMessage(error)}`);
+    }
+  }
+
+  const httpOffset = httpPrefixedZipOffset(head);
+
+  if (httpOffset !== null) {
+    try {
+      const zip = await detectZip(filePath, head.subarray(httpOffset));
+      const note = "перед вмістом записано HTTP-заголовки (файл збережено некоректно, читається без змін)";
+      return result(zip.format, `${zip.reason}; ${note}`, true);
+    } catch (error) {
+      return result(null, `Пошкоджений ZIP-архів після HTTP-заголовків: ${errorMessage(error)}`);
     }
   }
 

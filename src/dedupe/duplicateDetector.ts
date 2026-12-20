@@ -191,6 +191,13 @@ export function detectDuplicates(records: BookRecord[]): DuplicateReport {
       const files = [...(listA ?? []), ...(listB ?? [])].map((record) => record.file.path);
 
       if (a.isbn && a.isbn === b.isbn) {
+        const recordA = listA?.[0];
+        const recordB = listB?.[0];
+        const overlap = recordA && recordB ? textOverlap(recordA, recordB) : null;
+
+        // Один ISBN на весь цикл ("Темні матерії" 1 і 2) — різні тексти не є дублікатами.
+        if (overlap !== null && overlap < 0.2) continue;
+
         report.possible.push({ reason: `однаковий ISBN ${a.isbn}, різні назви/автори`, files });
         continue;
       }

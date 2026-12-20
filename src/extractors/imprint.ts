@@ -9,6 +9,7 @@
 
 import type { TextSection } from "../types.ts";
 import { splitAuthors } from "../utils/names.ts";
+import { stripGenreParenthetical } from "./common.ts";
 import { cleanValue } from "../utils/text.ts";
 
 
@@ -30,9 +31,9 @@ function stripHeading(title: string, authors: string[]): string {
   return title;
 }
 
-/** Авторський знак перед назвою: "Н45 Адвокат диявола", "0 54 Поки я не впала". */
-function stripAuthorMark(title: string): string {
-  return title.replace(/^[\p{Lu}0]\s?\d{2,3}\s+/u, "");
+/** Авторський знак перед назвою: "Н45 Адвокат диявола", "0 54 Поки я не впала", "О-74 Людина, яка…". */
+export function stripAuthorMark(title: string): string {
+  return title.replace(/^[\p{Lu}0]\s?[-–]?\s?\d{2,3}\s+/u, "");
 }
 
 /** Опис оригінального видання ("Перекладено за виданням: Dunn S. The Arrangement / Sarah Dunn"). */
@@ -55,11 +56,16 @@ function looksLikeName(name: string): boolean {
 }
 
 export function parseImprint(sections: TextSection[]): Imprint | null {
-  const candidates = sections.filter((section) => section.kind !== "chapter" && section.kind !== "body").slice(0, 6);
+  // Вихідні дані бувають і в першому «розділі» разом з анотацією — беремо його початок.
+  const candidates = sections
+    .slice(0, 8)
+    .map((section, index) => (section.kind === "chapter" || section.kind === "body" ? (index < 3 ? { ...section, text: section.text.slice(0, 4000) } : null) : section))
+    .filter((section): section is TextSection => section !== null)
+    .slice(0, 6);
 
   for (const section of candidates) {
     // Опис може переноситися на наступний рядок — з'єднуємо сусідні рядки.
-    const lines = section.text.split("\n");
+    const lines = section.text.split("\n").filter((line) => line.trim());
 
     // Спершу окремі рядки, потім пари сусідніх (опис, перенесений на новий рядок).
     const windows = [...lines, ...lines.slice(0, -1).map((line, i) => `${line} ${lines[i + 1] ?? ""}`)];
@@ -79,7 +85,8 @@ export function parseImprint(sections: TextSection[]): Imprint | null {
 
       // Назва — остання «фраза» перед описом: відкидаємо УДК/ББК і подібне.
       const rawTitle = match[1].split(/(?:УДК|ББК|UDC|ISBN)[^\p{Lu}]*(?=\p{Lu})|\s{2,}/u).pop() ?? match[1];
-      const title = cleanValue(mainPart(stripAuthorMark(stripHeading(rawTitle.trim(), authors))));
+      // "Інтернат [Текст] : роман" — позначка носія та жанр після назви.
+      const title = cleanValue(stripGenreParenthetical(mainPart(stripAuthorMark(stripHeading(rawTitle.replace(/\s*\[[^\]]*\]\s*/g, " ").trim(), authors)))));
 
       if (!title || title.length < 2 || /©|isbn|удк|ббк/i.test(title)) continue;
 

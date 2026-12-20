@@ -111,8 +111,12 @@ export function shouldAnalyze(extraction: ExtractionResult): AiDecision {
     return { needed: false, reason: "заголовок з метаданими у тексті" };
   }
 
-  if (corroborated) {
-    return { needed: false, reason: "властивості документа підтверджені текстом" };
+  // PDF: властивості документа достатні, лише якщо і назва, і автор є на першій сторінці.
+  const firstPage = compareKey((extraction.sections[0]?.text ?? extraction.text).slice(0, 1500));
+  const onFirstPage = textContains(firstPage, metadata.title) && metadata.authors.some((author) => nameMentioned(firstPage, author));
+
+  if (format === "pdf" ? onFirstPage : corroborated) {
+    return { needed: false, reason: format === "pdf" ? "назва й автор з властивостей PDF є на першій сторінці" : "властивості документа підтверджені текстом" };
   }
 
   return { needed: true, reason: "властивості документа не підтверджені текстом" };

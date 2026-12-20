@@ -63,6 +63,14 @@ export function parseFilenameHint(filename: string): FilenameHint | null {
 
   if (dashed.length === 2 && dashed[0] && dashed[1]) return pick(dashed[0].trim(), dashed[1].trim());
 
+  // "Филип Рив_Смертные машины": єдине "_" між словами з пробілами — роздільник автора й назви.
+  const underscored = base.split("_");
+
+  if (underscored.length === 2 && /\s/.test(base) && underscored[0] && underscored[1]) {
+    const hint = pick(underscored[0].trim(), underscored[1].trim());
+    if (hint) return hint;
+  }
+
   const parts = base.split(/\s+/).filter(Boolean);
 
   // "Дреда_Сей_Мітчелл Загадкова_кімната": пробіл розділяє автора й назву, "_" — слова.
@@ -76,4 +84,19 @@ export function parseFilenameHint(filename: string): FilenameHint | null {
   }
 
   return null;
+}
+
+/** Ім'я файлу як можлива назва ("Тут усі брешуть.epub", "Ожинова-зима.epub"): лише звичайні слова мовою книги. */
+export function filenameTitle(filename: string): string | null {
+  const base = baseName(filename).replace(/\s+EPUB$/i, "").replace(/[_]+/g, " ").trim();
+
+  if (!/\p{Script=Cyrillic}/u.test(base) || /\p{Script=Latin}/u.test(base) || /\d{3,}/.test(base)) return null;
+
+  const words = base.replace(/-/g, " ").split(/\s+/).filter(Boolean);
+
+  if (words.length > 12) return null;
+
+  // "Ожинова-зима" → "Ожинова зима", але "Пікнік-на-узбіччі" теж: дефіси між усіма словами — роздільники.
+  const title = /\s/.test(base) ? base : words.join(" ");
+  return titleOrNull(title);
 }

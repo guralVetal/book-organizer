@@ -23,6 +23,13 @@ const JUNK_AUTHORS = new Set([
   "неизвестный",
   "неизвестный автор",
   "аноним",
+  "невідомо",
+  "неизвестно",
+  "неизвестен",
+  "пользователь",
+  "користувач",
+  "автор невідомий",
+  "автор неизвестен",
   "n a",
   "na",
   "none",
@@ -32,6 +39,9 @@ const JUNK_AUTHORS = new Set([
   "adobe",
   "abbyy",
 ]);
+
+/** Ключі порівняння (без діакритики: "неизвестныи"). */
+const JUNK_AUTHOR_KEYS = new Set([...JUNK_AUTHORS].map((name) => compareKey(name)));
 
 /** Видавці, сканери, «релізери» тощо в полі автора. */
 const JUNK_AUTHOR_PATTERN = /edition|publish|press\b|books?\b|library|ebook|scan|club|team|release|видавн|издательств|бібліотек|библиотек|книжков|клуб|студія|studio/iu;
@@ -48,11 +58,16 @@ const JUNK_TITLE_PATTERNS = [
   /^книга$/i,
   /^book$/i,
   /\.(docx?|rtf|odt|pdf|txt|epub|fb2|indd|qxd|tex)$/i,
-  /^[\d\s_\-.]+$/,
+  /^(?!\d{4}$)[\d\s_\-.]+$/,
+  // Транслітерований «слаг» замість назви: "zvijani-vitrom-1".
+  /^[a-z0-9]+(?:[-_][a-z0-9]+){2,}$/,
   /^[a-f0-9]{16,}$/i,
   /^(?:розділ|глава|часть|частина|chapter|part|rozdział|kapitel)\s*[\divxlc]+\.?$/iu,
   /^(?:зміст|содержание|contents|передмова|предисловие|preface|foreword|introduction|вступ)$/iu,
   /camscanner|^scan[\s_-]*\d|^img[\s_-]*\d/i,
+  // "CleanCodePrinciplesAndPatterns" — ім'я файлу замість назви.
+  /^\p{Lu}\p{Ll}+(?:\p{Lu}\p{Ll}+){3,}$/u,
+  /^(?:зіскановане|отсканированное|сканированное|scanned)\s+(?:зображення|изображение|image|document)/iu,
   /\b\d{1,2}[-.]\d{1,2}[-.]\d{2,4}\s+\d{1,2}[.:]\d{2}\b/,
 ];
 
@@ -62,7 +77,7 @@ export function isJunkAuthor(name: string | null | undefined): boolean {
   const key = compareKey(name);
 
   if (!key || key.length < 2) return true;
-  if (JUNK_AUTHORS.has(key)) return true;
+  if (JUNK_AUTHORS.has(key) || JUNK_AUTHOR_KEYS.has(key)) return true;
   if (/^(user|admin|pc|comp)\s*\d*$/.test(key)) return true;
   if (/\b(www|http|com|ru|ua|org|net)\b/.test(key) && /\./.test(name)) return true;
   // Цифри в імені людини — ознака службового значення ("Нормативна база 01", "User123").
@@ -89,8 +104,14 @@ export function normalizePersonName(raw: string | null | undefined): string | nu
   if (!value) return null;
 
   let name = value
+    // Знаки наголосу: "Жу́ль Ве́рн" → "Жуль Верн".
+    .normalize("NFD")
+    .replace(/\u0301/g, "")
+    .normalize("NFC")
     .replace(/\s*\((?:автор|author|auth\.?|aut)\)\s*$/i, "")
-    .replace(/^(?:by|автор[:\s]|author[:\s])\s*/i, "")
+    .replace(/^(?:by|автор[:\s]|author[:\s]|за ред(?:акцією|\.)|под ред(?:акцией|\.)|ed(?:ited by|\.))\s*/iu, "")
+    // Псевдонім у дужках: "Андрій Сем'янків (med GOblin)".
+    .replace(/\s*\([^)]*\)\s*$/u, "")
     .trim();
 
   const comma = /^([^,]+),\s*([^,]+)$/.exec(name);
@@ -120,7 +141,23 @@ export function normalizePersonName(raw: string | null | undefined): string | nu
       .join(" ");
   }
 
-  return reorderSurnameFirst(name) || null;
+  return reorderSurnameFirst(moveTrailingInitials(name)) || null;
+}
+
+/** "Фінн Е. Дж." → "Е. Дж. Фінн": ініціали в кінці переносимо на початок. */
+function moveTrailingInitials(name: string): string {
+  const words = name.split(" ");
+  const isInitial = (word: string) => /^\p{Lu}\p{Ll}?\.$/u.test(word);
+  let cut = words.length;
+
+  while (cut > 0 && isInitial(words[cut - 1] ?? "")) cut--;
+
+  if (cut === words.length || cut === 0) return name;
+
+  const leading = words.slice(0, cut);
+  const firstSurname = leading.findIndex((word) => !isInitial(word));
+
+  return [...words.slice(cut), ...leading.slice(0, firstSurname), ...leading.slice(firstSurname)].join(" ");
 }
 
 function capitalizeWord(word: string): string {
@@ -133,12 +170,19 @@ function capitalizeWord(word: string): string {
 export function reorderSurnameFirst(name: string): string {
   const words = name.split(" ");
 
+  const isGiven = (word: string) => GIVEN_NAMES.has(compareKey(word)) || GIVEN_NAMES.has(word.toLocaleLowerCase());
+
+  // "Веллс Герберт Джордж" → "Герберт Джордж Веллс".
+  if (words.length === 3 && !isGiven(words[0] ?? "") && isGiven(words[1] ?? "") && !/\./.test(name)) {
+    return [words[1], words[2], words[0]].join(" ");
+  }
+
   if (words.length !== 2) return name;
 
   const [first = "", second = ""] = words;
-  const isGiven = (word: string) => GIVEN_NAMES.has(compareKey(word)) || GIVEN_NAMES.has(word.toLocaleLowerCase());
 
-  if (isGiven(second) && !isGiven(first)) return `${second} ${first}`;
+  // "О Генрі" — однолітерне перше слово не є прізвищем.
+  if (isGiven(second) && !isGiven(first) && first.replace(/[^\p{L}]/gu, "").length > 1) return `${second} ${first}`;
 
   return name;
 }

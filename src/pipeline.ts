@@ -3,6 +3,7 @@
  * → дублікати → план → (переміщення) → звіт.
  */
 
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { BookAnalyzer } from "./ai/ebookAnalyzer.ts";
@@ -14,7 +15,7 @@ import { detectDuplicates, type DuplicateReport } from "./dedupe/duplicateDetect
 import { extractBook } from "./extractors/textExtractor.ts";
 import type { Logger } from "./logger.ts";
 import { canonicalizeAuthors, dropConflictingSeriesIndexes, shareIdenticalIdentification } from "./organize/authorCanon.ts";
-import { executePlan, planOrganization, type MoveResult, type OrganizationPlan } from "./organize/fileOrganizer.ts";
+import { DUPLICATES_DIR, executePlan, NEEDS_REVIEW_DIR, planOrganization, type MoveResult, type OrganizationPlan } from "./organize/fileOrganizer.ts";
 import { scanDirectory, type ScanResult } from "./scanner/ebookScanner.ts";
 import { detectFormat } from "./scanner/formatDetector.ts";
 import type { BookRecord, ScannedFile } from "./types.ts";
@@ -78,6 +79,16 @@ function newRecord(file: ScannedFile): BookRecord {
     fromCache: false,
     timings: { extractionMs: 0, inferenceMs: 0, catalogMs: 0 },
   };
+}
+
+/** Папки авторів у бібліотеці (лише читання). */
+async function listLibraryAuthors(outputDir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(outputDir, { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory() && entry.name !== NEEDS_REVIEW_DIR && entry.name !== DUPLICATES_DIR).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
 }
 
 export async function runPipeline(options: PipelineOptions): Promise<PipelineResult> {
@@ -333,7 +344,8 @@ export async function runPipeline(options: PipelineOptions): Promise<PipelineRes
   result.interrupted = !!signal?.aborted;
   // Варіанти імені одного автора ("Макс Кідрук" / "Максим Іванович Кідрук") — в одну папку.
   shareIdenticalIdentification(records);
-  for (const [from, to] of canonicalizeAuthors(records)) logger.info({ event: "author_canonical", from, to });
+  const libraryAuthors = await listLibraryAuthors(config.outputDir);
+  for (const [from, to] of canonicalizeAuthors(records, libraryAuthors)) logger.info({ event: "author_canonical", from, to });
   dropConflictingSeriesIndexes(records);
 
   result.duplicates = detectDuplicates(records.filter((record) => record.status !== "skipped"));

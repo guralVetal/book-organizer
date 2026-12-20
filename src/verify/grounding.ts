@@ -249,7 +249,15 @@ const SMALL_WORDS = new Set(["a", "an", "the", "of", "on", "in", "and", "or", "t
 
 /** Регістр для назви з цитати, набраної великими літерами: англійська — Title Case, інші мови — як у реченні. */
 export function toTitleCasing(value: string): string {
-  if (value !== value.toLocaleUpperCase()) return value;
+  if (value !== value.toLocaleUpperCase()) {
+    // "ЕФЕКТ ЛЮЦИФЕРА. Чому хороші люди чинять зло" — частина назви великими літерами.
+    const parts = value.split(/(?<=[.:!?])\s+/u);
+    const isCapsPart = (part: string) => (part.match(/\p{L}{3,}/gu) ?? []).length >= 2 && part === part.toLocaleUpperCase() && part.replace(/[^\p{L}]/gu, "").length >= 4;
+
+    if (parts.length < 2 || !parts.some(isCapsPart)) return value;
+
+    return parts.map((part) => (isCapsPart(part) ? toTitleCasing(part) : part)).join(" ");
+  }
 
   const words = value.toLocaleLowerCase().split(/\s+/);
 

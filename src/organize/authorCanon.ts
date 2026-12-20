@@ -22,9 +22,9 @@ export function dropPatronymic(name: string): string {
   return name;
 }
 
-/** Ключ, нечутливий до варіантів транслітерації (Г/Х, И/І, подвоєні літери, дефіси). */
+/** Ключ, нечутливий до варіантів транслітерації (Г/Х, И/І, Е/І, ОУ/О, подвоєні літери, дефіси): "Светлана" = "Світлана". */
 function looseKey(word: string): string {
-  return translitKey(word).replace(/kg|kh|h/g, "g").replace(/\s+/g, "");
+  return translitKey(word).replace(/kg|kh|h/g, "g").replace(/ou/g, "o").replace(/e/g, "i").replace(/\s+/g, "");
 }
 
 function words(name: string): string[] {
@@ -51,7 +51,10 @@ function sameme(a: string, b: string): boolean {
   const lastA = looseKey(wa[wa.length - 1] ?? "");
   const lastB = looseKey(wb[wb.length - 1] ?? "");
 
-  if (lastA !== lastB || lastA.length < 3) return false;
+  // Обрізане прізвище: "Ґеррітсе" / "Ґеррітсен".
+  const truncated = Math.min(lastA.length, lastB.length) >= 6 && Math.abs(lastA.length - lastB.length) === 1 && (lastA.startsWith(lastB) || lastB.startsWith(lastA));
+
+  if ((lastA !== lastB && !truncated) || lastA.length < 3) return false;
 
   // Ім'я: однакове або одне є скороченням іншого ("Макс" / "Максим").
   const firstA = looseKey(wa[0] ?? "");
@@ -65,15 +68,33 @@ function sameme(a: string, b: string): boolean {
   return firstA === firstB || (Math.min(firstA.length, firstB.length) >= 3 && (firstA.startsWith(firstB) || firstB.startsWith(firstA)));
 }
 
-/** Якість написання для вибору серед рівних за частотою: ім'я першим, без латиниці. */
+/** Якість написання для вибору серед рівних за частотою: ім'я першим, без латиниці, українською, а не російською. */
 function quality(name: string): number {
-  return (isGiven(words(name)[0] ?? "") ? 2 : 0) + (/\p{Script=Latin}/u.test(name) ? 0 : 1);
+  return (
+    (isGiven(words(name)[0] ?? "") ? 4 : 0) +
+    (/\p{Script=Latin}/u.test(name) ? 0 : 2) +
+    (/[іїєґ]/iu.test(name) ? 1 : 0) -
+    (/[эыъё]/iu.test(name) ? 1 : 0)
+  );
 }
 
-export function canonicalizeAuthors(records: BookRecord[]): Map<string, string> {
+/**
+ * `libraryAuthors` — назви папок авторів, що вже є в бібліотеці: нові книги йдуть до них
+ * ("Роберт Льюїс Стивенсон" → наявна папка "Роберт Луїс Стівенсон").
+ */
+export function canonicalizeAuthors(records: BookRecord[], libraryAuthors: string[] = []): Map<string, string> {
   const counts = new Map<string, number>();
 
+  for (const folder of libraryAuthors) {
+    for (const name of folder.split(/\s*,\s*/)) {
+      if (name.split(/\s+/).length >= 2 && !/\bet al$/.test(name)) counts.set(name, (counts.get(name) ?? 0) + 1000);
+    }
+  }
+
   for (const record of records) {
+    // Невпевнені ідентифікації (часто вигадані моделлю) не впливають на вибір написання.
+    if (record.verification?.level === "LOW") continue;
+
     for (const author of record.verification?.book.authors ?? []) {
       const name = dropPatronymic(author);
       counts.set(name, (counts.get(name) ?? 0) + 1);

@@ -29,6 +29,8 @@ export function sanitizeSegment(value: string, maxLength = MAX_SEGMENT): string 
     .replace(/\s*:\s*/g, " - ")
     .replace(/[\\/]/g, "-")
     .replace(/"/g, "'")
+    // "Чому люди тупі? Психологія дурості" → "Чому люди тупі. Психологія дурості".
+    .replace(/\?+(?=\s+\S)/g, ".")
     .replace(/[?*]/g, "")
     .replace(/[<>|]/g, "_")
     // eslint-disable-next-line no-control-regex

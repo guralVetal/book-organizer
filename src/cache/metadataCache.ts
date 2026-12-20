@@ -13,7 +13,7 @@ import { readJson, writeJsonAtomic } from "../utils/fsutil.ts";
 
 
 /** Змінюється при зміні формату витягнутих даних — старі записи стають недійсними. */
-export const EXTRACTOR_VERSION = 5;
+export const EXTRACTOR_VERSION = 10;
 const CACHE_FORMAT = 1;
 
 type FileEntry = { size: number; mtimeMs: number; sha256: string };

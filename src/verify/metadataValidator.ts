@@ -11,7 +11,7 @@ import { compareKey, nameMentioned, textContains, titleSimilarity } from "../uti
 import { combineScores, levelFor, resolveField, SOURCE_WEIGHTS, type Thresholds } from "./confidence.ts";
 import { cleanSeries, stripAuthorFromTitle, stripGenreParenthetical } from "../extractors/common.ts";
 import { findNativeCounterpart, type NativeCounterpart } from "./translation.ts";
-import { parseFilenameHint } from "./filenameHint.ts";
+import { filenameTitle, parseFilenameHint } from "./filenameHint.ts";
 import { GIVEN_NAMES } from "../utils/givenNames.ts";
 import {
   fuzzyMentioned,
@@ -21,6 +21,8 @@ import {
   mainTitle,
   scriptOf,
   stripQuotes,
+  toTitleCasing,
+  translitKey,
   tokenSet,
   volumeFromText,
   type GroundingContext,
@@ -68,6 +70,18 @@ function sameAuthorsAcrossScripts(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name) => b.some((other) => fuzzyNameMatch(name, other)));
 }
 
+/** Приголосний «кістяк» імен: "Philip Reeve" і "Филип Рив" → "flp rv". Голосні при транслітерації найбільше розходяться. */
+function sameConsonants(a: string[], b: string[]): boolean {
+  const skeleton = (name: string) =>
+    translitKey(name)
+      .split(" ")
+      .map((word) => word.replace(/[aeiouy]/g, ""))
+      .filter((word) => word.length >= 2)
+      .join(" ");
+
+  return a.length === b.length && a.every((name, index) => skeleton(name).length >= 4 && skeleton(name) === skeleton(b[index] ?? ""));
+}
+
 function weakestLevel(levels: GroundingLevel[]): GroundingLevel {
   return levels.reduce((weakest, level) => (LEVEL_ORDER.indexOf(level) < LEVEL_ORDER.indexOf(weakest) ? level : weakest), "exact" as GroundingLevel);
 }
@@ -105,10 +119,11 @@ export function verifyBook(input: VerifyInput): Verification {
   const notes: string[] = [];
   const conflictsText: string[] = [];
 
-  const titlePageText = (extraction?.sections ?? [])
-    .filter((section) => section.kind === "title-page" || section.kind === "copyright")
-    .map((section) => section.text)
-    .join("\n");
+  const titlePageText = [
+    ...(extraction?.sections ?? []).filter((section) => section.kind === "title-page" || section.kind === "copyright").map((section) => section.text),
+    // У PDF титул — перша сторінка, навіть якщо на ній уже починається текст.
+    ...(format === "pdf" && extraction?.sections[0] && extraction.sections[0].kind !== "title-page" ? [extraction.sections[0].text.slice(0, 1500)] : []),
+  ].join("\n");
   const titlePageKey = compareKey(titlePageText);
   let counterpart: NativeCounterpart | null = null;
   const textKey = compareKey(extraction?.text ?? "");
@@ -117,8 +132,20 @@ export function verifyBook(input: VerifyInput): Verification {
   const inputKey = [textKey, filenameKey, compareKey(JSON.stringify(metadata ?? {}))].join(" ");
   const grounding = groundingContext(inputKey, `${extraction?.text ?? ""}\n${input.filename}`);
 
-  const embeddedWeight = metadata ? SOURCE_WEIGHTS.embedded[format] * (extraction?.metadataSources.includes("fb2-regex") ? 0.7 : 1) : 0;
+  // Властивості PDF часто сміттєві ("Microsoft Word - doc1"), але якщо і назва, і автор надруковані на титулі —
+  // це справжні метадані видання, і їм можна довіряти як EPUB.
+  const pdfConfirmed =
+    format === "pdf" &&
+    !!metadata?.title &&
+    !!metadata.authors.length &&
+    textContains(titlePageKey, metadata.title) &&
+    metadata.authors.some((author) => nameMentioned(titlePageKey, author));
+  const embeddedWeight = metadata
+    ? (pdfConfirmed ? SOURCE_WEIGHTS.embedded.epub : SOURCE_WEIGHTS.embedded[format]) * (extraction?.metadataSources.includes("fb2-regex") ? 0.7 : 1)
+    : 0;
   const nonAuthors = (metadata?.contributors ?? []).filter((item) => item.role !== "author").map((item) => item.name);
+
+  const hint = parseFilenameHint(input.filename);
 
   // ---------- Автори ----------
   const authorEntries: Array<Entry<string[]>> = [];
@@ -165,6 +192,19 @@ export function verifyBook(input: VerifyInput): Verification {
         }
       }
 
+      // "Philip Reeve" від AI, "Филип Рив" в імені файлу — той самий автор, беремо написання мовою видання.
+      const hintNames = hint?.authors.length ? splitAuthorsSafe(hint.authors) : [];
+
+      const aiInOtherScript = names.some((name) => scriptOf(name) !== null && grounding.script !== null && scriptOf(name) !== grounding.script);
+
+      if ((foreign || aiInOtherScript) && hintNames.length && hintNames.every((name) => !otherScript(name, grounding)) && (sameAuthorsAcrossScripts(names, hintNames) || sameConsonants(names, hintNames))) {
+        notes.push(`Автора від AI замінено написанням з імені файлу: ${names.join("; ")} → ${hintNames.join("; ")}`);
+        names = hintNames;
+        level = level === "none" ? "fuzzy" : level;
+        weight = groundedWeight(level);
+        foreign = false;
+      }
+
       if (foreign) {
         weight = Math.min(weight, SOURCE_WEIGHTS.aiOtherScript);
         notes.push(hasNative ? "Автора від AI мовою оригіналу проігноровано: є варіант мовою видання" : "Автора від AI подано мовою оригіналу, а не мовою видання");
@@ -184,8 +224,6 @@ export function verifyBook(input: VerifyInput): Verification {
     const weight = catalog.score >= 0.9 ? SOURCE_WEIGHTS.catalogStrong : SOURCE_WEIGHTS.catalogWeak;
     authorEntries.push({ candidate: { source: "catalog", value: catalog.record.authors.join("; "), weight }, value: catalog.record.authors });
   }
-
-  const hint = parseFilenameHint(input.filename);
 
   if (hint?.authors.length) {
     const names = splitAuthorsSafe(hint.authors);
@@ -210,6 +248,10 @@ export function verifyBook(input: VerifyInput): Verification {
     if (native) {
       notes.push(`Ім'я автора подано так, як у тексті книги: ${authors.value.join("; ")} → ${native.authors.join("; ")}`);
       authors.value = native.authors;
+      // Ім'я знайдено в тексті книги — це підтвердження, навіть якщо модель записала його латиницею.
+      const onTitlePage = native.authors.every((name) => nameMentioned(titlePageKey, name));
+      const textWeight = onTitlePage ? SOURCE_WEIGHTS.textTitlePage : SOURCE_WEIGHTS.textBody;
+      authors.score = Math.max(authors.score, 1 - (1 - SOURCE_WEIGHTS.aiFuzzy) * (1 - textWeight));
     }
   }
 
@@ -223,8 +265,11 @@ export function verifyBook(input: VerifyInput): Verification {
   // ---------- Назва ----------
   const titleEntries: Array<Entry<string>> = [];
 
+  // Ім'я автора перед назвою ("Кові - Сім звичок…", "Карма Браун: Рецепт…") не є частиною назви.
+  const knownAuthors = [...(authors.value as string[] | null ?? []), ...(ai?.authors ?? []), ...(hint?.authors ?? []), ...(metadata?.authors ?? [])];
+
   if (metadata?.title) {
-    const embeddedTitle = stripGenreParenthetical(metadata.title);
+    const embeddedTitle = stripGenreParenthetical(stripAuthorFromTitle(metadata.title, knownAuthors));
     titleEntries.push({ candidate: { source: "embedded", value: embeddedTitle, weight: embeddedWeight }, value: embeddedTitle });
   }
 
@@ -232,9 +277,23 @@ export function verifyBook(input: VerifyInput): Verification {
     titleEntries.push({ candidate: { source: "imprint", value: imprint.title, weight: SOURCE_WEIGHTS.imprint }, value: imprint.title });
   }
 
+  if (hint?.title) {
+    titleEntries.push({ candidate: { source: "filename", value: hint.title, weight: SOURCE_WEIGHTS.filenameParsed }, value: hint.title });
+  } else {
+    // "Тут усі брешуть.epub": ім'я файлу без автора, але саме так назва надрукована на титулі.
+    const stemTitle = filenameTitle(input.filename);
+
+    const headKey = compareKey(`${titlePageText}\n${(extraction?.text ?? "").slice(0, 1500)}`);
+
+    // Або: модель дала назву мовою оригіналу, а українська є лише в імені файлу (обкладинка — картинка).
+    const aiForeignTitle = !!ai?.title && otherScript(ai.title, grounding);
+
+    if (stemTitle && (textContains(headKey, stemTitle) || aiForeignTitle)) {
+      titleEntries.push({ candidate: { source: "filename", value: stemTitle, weight: SOURCE_WEIGHTS.filenameParsed }, value: stemTitle });
+    }
+  }
+
   if (ai?.title) {
-    // "Карма Браун: Рецепт ідеальної дружини" — ім'я автора перед назвою не є основною назвою.
-    const knownAuthors = [...ai.authors, ...(hint?.authors ?? []), ...(metadata?.authors ?? [])];
     const aiTitle = stripGenreParenthetical(stripAuthorFromTitle(ai.title, knownAuthors));
     let grounded = groundValue(aiTitle, ai.evidence.title, grounding, false);
     const main = mainTitle(aiTitle);
@@ -247,7 +306,7 @@ export function verifyBook(input: VerifyInput): Verification {
     let weight = groundedWeight(grounded.level);
 
     let foreign = grounded.level !== "none" && otherScript(grounded.value, grounding);
-    const hasNative = titleEntries.length > 0;
+    const hasNative = titleEntries.some((entry) => entry.candidate.source !== "filename" || !otherScript(entry.value, grounding));
 
     if (foreign && !hasNative && counterpart?.title) {
       notes.push(`Назву від AI замінено варіантом мовою видання з титулу: ${grounded.value} → ${counterpart.title}`);
@@ -275,13 +334,9 @@ export function verifyBook(input: VerifyInput): Verification {
     titleEntries.push({ candidate: { source: "catalog", value: catalog.record.title, weight }, value: catalog.record.title });
   }
 
-  if (hint?.title) {
-    titleEntries.push({ candidate: { source: "filename", value: hint.title, weight: SOURCE_WEIGHTS.filenameParsed }, value: hint.title });
-  }
-
   addCorroboration(titleEntries, (title, key) => textContains(key, title), titlePageKey, textKey, filenameKey);
 
-  const title = resolveField(titleEntries, (a, b) => titleSimilarity(a, b) >= 0.85, DISPLAY_PRIORITY);
+  const title = resolveField(titleEntries, sameTitle, DISPLAY_PRIORITY);
 
   for (const [label, field] of [["Автор", authors], ["Назва", title]] as const) {
     for (const conflict of field.conflicts) {
@@ -292,7 +347,7 @@ export function verifyBook(input: VerifyInput): Verification {
   }
 
   // ---------- Інші поля ----------
-  const book = resolveOtherFields(input, (authors.value as string[] | null) ?? [], title.value as string | null, inputKey, textKey);
+  const book = resolveOtherFields(input, (authors.value as string[] | null) ?? [], displayTitle(title.value as string | null), inputKey, textKey);
 
   let authorScore = authors.score;
   let titleScore = title.score;
@@ -308,6 +363,12 @@ export function verifyBook(input: VerifyInput): Verification {
   }
 
   let score = combineScores(authorScore, titleScore);
+
+  // Витяг, довідка, рахунок на 1–5 сторінок — особистий документ, а не книга: лише на ручну перевірку.
+  if (book.title && PERSONAL_DOCUMENT.test(book.title) && (extraction?.pdf?.pageCount ?? 99) <= 5) {
+    notes.push("Схоже на особистий документ, а не книгу — не переміщується автоматично");
+    score = Math.min(score, input.thresholds.medium - 0.01);
+  }
 
   if (extraction?.textQuality === "empty" && !metadata?.title) {
     notes.push("Текст не витягнуто, а метаданих немає");
@@ -345,10 +406,43 @@ function addCorroboration<V>(
       entries.push({ candidate: { source: "text", value: "text", weight: SOURCE_WEIGHTS.textBody }, value: entry.value });
     }
 
-    if (filenameKey && matches(entry.value, filenameKey)) {
+    if (filenameKey && (matches(entry.value, filenameKey) || translitContains(filenameKey, entry.value))) {
       entries.push({ candidate: { source: "filename", value: "filename", weight: SOURCE_WEIGHTS.filename }, value: entry.value });
     }
   }
+}
+
+const PERSONAL_DOCUMENT = /^(?:витяг|довідка|справка|выписка|рахунок|счет|счёт|квитанція|квитанция|договір|договор|заява|заявление|акт|посвідчення|паспорт|invoice|receipt|statement|certificate)(?!\p{L})/iu;
+
+/** Та сама назва: схожі рядки або повна назва з номером/підзаголовком ("2010: Друга одіссея" / "Друга одіссея"). */
+function sameTitle(a: string, b: string): boolean {
+  if (titleSimilarity(a, b) >= 0.85) return true;
+
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  const short = compareKey(shorter);
+  const long = compareKey(longer);
+
+  return short.length >= 5 && short.split(" ").length >= 2 && (long.endsWith(` ${short}`) || long.startsWith(`${short} `)) && /[:.;]/.test(longer);
+}
+
+/** Транслітероване ім'я файлу: "Zviyani-Vitrom-tom-1" містить "Звіяні вітром". */
+function translitContains(filenameKey: string, value: unknown): boolean {
+  if (typeof value !== "string") return false;
+
+  const needle = translitKey(value).replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  const haystack = ` ${translitKey(filenameKey).replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim()} `;
+
+  return needle.length >= 6 && haystack.includes(` ${needle} `);
+}
+
+/** Рекламний підзаголовок англомовних видань: ": An absolutely gripping psychological thriller…". */
+const MARKETING_SUBTITLE = /\s*[:\-–—]\s+(?:an?|the)\s+[^:]*\b(?:thriller|novel|romance|mystery|bestseller|page-turner|gripping|unputdownable|twists?)\b[^:]*$/iu;
+
+/** Назва для показу й імені папки: без реклами, не ВЕЛИКИМИ літерами. */
+function displayTitle(title: string | null): string | null {
+  if (!title) return title;
+
+  return toTitleCasing(title.replace(MARKETING_SUBTITLE, "").trim() || title);
 }
 
 function resolveOtherFields(input: VerifyInput, authors: string[], title: string | null, inputKey: string, textKey: string): ResolvedBook {
@@ -368,10 +462,16 @@ function resolveOtherFields(input: VerifyInput, authors: string[], title: string
     seriesIndex = volumeFromText(seriesQuote);
   }
 
-  // Багатотомне видання без назви серії: "Том 2".
-  if (!series && ai?.volume && title) {
+  // Багатотомне видання без назви серії: "Том 2" (якщо номер тому ще не в назві: "Темна вежа III").
+  if (!series && ai?.volume && title && !/(?:\s|^)(?:\d{1,3}|[IVXLC]{1,6})\.?$/u.test(title)) {
     series = title;
     seriesIndex = ai.volume;
+  }
+
+  // Серія, що дорівнює назві, — не цикл, а повтор назви.
+  if (series && title && compareKey(series) === compareKey(title) && !ai?.volume) {
+    series = null;
+    seriesIndex = null;
   }
 
   const knownIsbns = new Set([...(metadata?.isbns ?? []), ...(extraction?.textIsbns ?? [])]);
